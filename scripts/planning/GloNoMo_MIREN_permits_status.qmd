@@ -1,0 +1,461 @@
+---
+title: "Sampling permission overview"
+subtitle: "GloNoMo MIREN roads 2026"
+author: "Jonathan von Oppen"
+date: today
+format: 
+  html:
+    code-fold: true
+    embed-resources: true
+    toc: true
+    toc-location: right
+    toc-depth: 3
+    smooth-scroll: true
+editor: visual
+---
+
+This document summarises the current state of permits for fieldwork planning along our target roads:
+
+-   Davos - Flüelapass
+-   Zernez - Pass dal Fuorn
+-   Santa Maria - Passo dello Stelvio
+
+```{r setup}
+# dependencies
+pacman::p_load(sf,
+               tidyverse)
+source(file.path("P:", "common", "scripts", "EcologyGroup_functions_library.R"))
+
+# workenv variables
+if(stringr::str_detect(getwd(), "C:/")) {
+  workenv <- "local"
+  base_dir <- file.path("C:", "Users", "vonopp0000", "Documents", "Jonathan", "GloNoMo", "fieldwork_planning")
+  glonomo_permits_file <- file.path(base_dir, "parzellen_alle Standorte_2026_copy260618.xlsx")
+} else if(stringr::str_detect(getwd(), "P:/")) {
+  workenv <- "PUMA"
+  base_dir <- file.path("P:", "projects", "GloNoMo", "data", "fieldwork_planning", "MIREN_sites_SNP+", "output_target_sites")
+  glonomo_permits_file <- file.path(base_dir, "parzellen_alle Standorte_2026.xlsx")
+}
+
+# load base data
+exclude_strings <- c("nein",
+                     "kein",
+                     "nicht",
+                     "Ausschluss", 
+                     "bebaut",
+                     "geteert",
+                     "versiegelt",
+                     "Baumassnahmen",
+                     "Bauparzelle",
+                     "Snowfarming")
+
+glonomo_permits <- readxl::read_xlsx(glonomo_permits_file
+                                     , sheet = "alles sites_bewilligung") %>% 
+  dplyr::mutate(action = dplyr::case_when(
+    Rückmeldung %>% stringr::str_detect(paste(exclude_strings, collapse = "|")) ~ "exclude",
+    Rückmeldung %>% stringr::str_detect("Bescheid geben") ~ "notify"
+    , TRUE ~ "OK"
+  ))
+
+# functions
+draw_remaining_plots <- function(site
+                                 , road) {
+  
+  if(road == "flüela") {
+    road_data <- fluela_road
+    construction_data <- fluela_construction
+    sites_data <- fluela_sites
+    plots_data <- fluela_plots_filtered
+    prop_excl_data <- fluela_properties_exclude
+    col_site <- "indianred1"
+    col_plot <- "firebrick4"
+  }
+  if(road == "ofenpass") {
+    road_data <- ofenpass_road
+    construction_data <- ofenpass_construction
+    sites_data <- ofenpass_sites
+    plots_data <- ofenpass_plots_filtered
+    prop_excl_data <- ofenpass_properties_exclude
+    col_site <- "steelblue2"
+    col_plot <- "dodgerblue4"
+  }
+  if(road == "umbrail") {
+    road_data <- umbrail_road
+    construction_data <- umbrail_construction
+    sites_data <- umbrail_sites
+    plots_data <- umbrail_plots_filtered
+    prop_excl_data <- umbrail_properties_exclude
+    col_site <- "khaki2"
+    col_plot <- "goldenrod3"
+  }
+  
+    site_polygon <- sites_data %>% 
+      dplyr::filter(site_id == site)
+    site_plots <- plots_data %>% 
+      dplyr::filter(site_id == site)
+    site_prop_excl <- prop_excl_data %>% 
+      sf::st_intersection(site_polygon) %>% 
+      sf::st_union()
+    site_road <- road_data %>% 
+      sf::st_intersection(site_polygon %>% sf::st_buffer(dist = 2))
+    site_construction <- construction_data %>% 
+      sf::st_intersection(site_polygon %>% sf::st_buffer(dist = 2))
+    
+    site_map <- ggplot2::ggplot() +
+      ggplot2::geom_sf(data = site_polygon
+                       , fill = col_site
+                       , alpha = 0.3) +
+      ggplot2::geom_sf(data = site_road
+                       , colour = "grey25"
+                       , linewidth = 2) +
+      ggplot2::geom_sf(data = site_road
+                       , colour = "grey95"
+                       , linewidth = 0.35
+                       , linetype = "dashed") +
+      ggplot2::geom_sf(data = site_construction
+                       , colour = "magenta3"
+                       , linewidth = 1.3
+                       , linetype = "longdash") +
+      ggplot2::geom_sf(data = site_prop_excl
+                       , fill = "grey40"
+                       , alpha = 0.8) +
+      ggplot2::geom_sf(data = site_plots
+                       , fill = col_plot
+                       , colour = NA
+                       , alpha = 0.8) +
+      ggplot2::labs(title = paste0(stringr::str_to_title(road), ", site ", site),
+                    subtitle = paste0("(no. remaining: ", nrow(site_plots), ")")) +
+      ggthemes::theme_map() +
+      ggplot2::theme(plot.title = ggplot2::element_text(hjust = 0.5
+                                                        , face = "bold"
+                                                        , size = 15),
+                     plot.subtitle = ggplot2::element_text(hjust = 0.5
+                                                           , size = 12))
+    return(site_map)
+}
+
+```
+
+Excluded from sampling were all properties from the overview spreadsheet `r paste(glonomo_permits_file)` that contained one or more of the following expressions in the `Rückmeldung` column: `r pasteToList(exclude_strings, last = "or", keep_last_sep = TRUE)`.
+
+## a) Flüelapass
+
+```{r}
+#| label: load-data-fluela
+#| echo: false
+
+fluela_dir <- file.path(base_dir, "Flüela_W")
+
+fluela_road <- sf::read_sf(file.path(base_dir, "..", "input_data", "flüela_w_road_osm_2056.shp"))
+
+# filter permits data
+fluela_permits <- glonomo_permits %>% 
+  dplyr::filter(output_target_site == "flüela") %>% 
+  dplyr::select(property_id = "nummer/Parzelle",
+                action)
+
+# load properties polygons
+fluela_properties <- dplyr::bind_rows(
+  sf::read_sf(
+    dsn = file.path(fluela_dir, "parzellen", "3851_20260512.gpkg"),
+    layer = "ls_liegenschaft") %>% 
+    dplyr::mutate(Nummer = as.numeric(Nummer)),
+  sf::read_sf(
+    dsn = file.path(fluela_dir, "parzellen", "3746_20260507.gpkg"),
+    layer = "ls_liegenschaft") %>% 
+    dplyr::mutate(Nummer = as.numeric(Nummer))
+)
+
+# load site/plot polygons
+fluela_sites <- sf::read_sf(file.path(fluela_dir, "GloNoMo_MIREN_potential_sampling_areas_flüela_w_revised.shp")) %>% 
+  dplyr::rename(site_id = plot_id)
+fluela_plots <- sf::read_sf(file.path(fluela_dir, "GloNoMo_MIREN_target_plot_polygons_flüela_w.shp")) %>% 
+  dplyr::rename(site_id = plot_id)
+
+# load construction sites
+fluela_construction <- sf::read_sf(file.path(fluela_dir, "GloNoMo_MIREN_flüela_w_constructionSites2026.shp")) %>% 
+  sf::st_buffer(dist = 3)
+
+```
+
+Filtering out plot transect polygons that intersect with properties where owners denied permission results in the following remaining plots:
+
+```{r}
+#| label: filter-data-fluela
+
+# filter out properties to exclude
+fluela_properties_exclude <- fluela_properties %>% 
+  dplyr::left_join(fluela_permits
+                   , by = dplyr::join_by("Nummer" == "property_id")) %>% 
+  dplyr::filter(action == "exclude") %>% 
+  dplyr::filter(sf::st_geometry_type(geom) %in% c("POLYGON", "MULTIPOLYGON"))
+
+fluela_properties_exclude_outfile <- file.path(fluela_dir, "GloNoMo_MIREN_flüela_w_properties_noPermission.shp")
+if(!file.exists(fluela_properties_exclude_outfile)){
+  sf::st_write(fluela_properties_exclude
+               , dsn = fluela_properties_exclude_outfile
+               , append = F)
+} # else cat("Excluded properties polygons file already exists.")
+  
+# filter out plot transects intersecting with excluded properties
+fluela_plots_filtered <- fluela_plots %>% 
+  dplyr::mutate(
+    include_properties = lengths(sf::st_intersects(geometry, fluela_properties_exclude)) == 0,
+    include_construction = lengths(sf::st_intersects(geometry, fluela_construction)) == 0
+  ) %>% 
+  dplyr::filter(include_properties & include_construction)
+
+fluela_plots_filtered_outfile <- file.path(fluela_dir, "GloNoMo_MIREN_target_plot_polygons_flüela_w_noPermissionExcluded.shp")
+if(!file.exists(fluela_plots_filtered_outfile)){
+  sf::st_write(fluela_plots_filtered
+               , dsn = fluela_plots_filtered_outfile,append = F)
+} # else cat("Filtered plot polygons file already exists.")
+
+# summarise table
+(fluela_plots_filtered_summary <- fluela_plots_filtered %>% 
+    tibble::as_tibble() %>% 
+    dplyr::summarise(n_candidate_plots = n()
+                     , .by = "site_id") %>% 
+  dplyr::left_join(fluela_plots %>% 
+                     sf::st_drop_geometry() %>% 
+                     dplyr::select(site_id) %>% 
+                     dplyr::summarise(n_plots = n(), .by = "site_id")
+                   , by = "site_id") %>% 
+  dplyr::mutate(share_of_orig_no_plots = round(n_candidate_plots / n_plots, 3) * 100) %>% 
+  dplyr::select(-n_plots))
+
+fluela_critical_sites <- fluela_plots_filtered_summary %>% 
+  dplyr::filter(n_candidate_plots < 100) %>% 
+  dplyr::pull(site_id)
+
+```
+
+Site 7 is in the middle of a construction site and thus got removed completely. Looking at the map, however, it should be possible to shift it further up the road towards site 8.
+
+Of the remaining, sites `r pasteToList(fluela_critical_sites)` seem most critical. Plot these sites specifically:
+
+```{r}
+#| label: plot-fluela-sites
+#| warning: false
+#| message: false
+#| fig-height: 25
+#| fig-width: 12
+
+fluela_critical_sites %>% 
+  purrr::map(~draw_remaining_plots(site = .x
+                                   , road = "flüela")) %>% 
+  cowplot::plot_grid(plotlist = .
+                     , ncol = 2)
+
+```
+
+## b) Ofenpass
+
+```{r}
+#| label: load-data-ofenpass
+
+ofenpass_dir <- file.path(base_dir, "Ofenpass")
+
+ofenpass_road <- sf::read_sf(file.path(base_dir, "..", "input_data", "ofenpass_road_osm_2056.shp"))
+
+# filter permits data
+ofenpass_permits <- glonomo_permits %>% 
+  dplyr::filter(output_target_site == "ofenpass") %>% 
+  dplyr::select(property_id = "nummer/Parzelle",
+                action) %>% 
+  dplyr::distinct(dplyr::across(dplyr::everything())) # removes one duplicated row for ID 876
+
+# load properties polygons
+ofenpass_properties <- dplyr::bind_rows(
+  sf::read_sf(
+    dsn = file.path(ofenpass_dir, "parzellen", "3847_20260512.gpkg"),
+    layer = "ls_liegenschaft") %>% 
+    dplyr::mutate(Nummer = as.numeric(Nummer)),
+  sf::read_sf(
+    dsn = file.path(ofenpass_dir, "parzellen", "3746_20260507.gpkg"),
+    layer = "ls_liegenschaft") %>% 
+    dplyr::mutate(Nummer = as.numeric(Nummer))
+)
+
+# load site/plot polygons
+ofenpass_sites <- sf::read_sf(file.path(ofenpass_dir, "GloNoMo_ofenpass_potential_sampling_areas_corrected.shp")) %>% 
+  dplyr::rename(site_id = plot_id)
+ofenpass_plots <- sf::read_sf(file.path(ofenpass_dir, "GloNoMo_MIREN_target_plot_polygons_ofenpass.shp")) %>% 
+  dplyr::rename(site_id = plot_id)
+
+# load construction sites
+ofenpass_construction <- sf::read_sf(file.path(ofenpass_dir, "GloNoMo_MIREN_ofenpass_constructionSites2026.shp")) %>% 
+  sf::st_buffer(dist = 3)
+
+```
+
+Filtering out plot transect polygons that intersect with properties where owners denied permission results in the following remaining plots:
+
+```{r}
+#| label: filter-data-ofenpass
+
+# filter out properties to exclude
+ofenpass_properties_exclude <- ofenpass_properties %>% 
+  dplyr::left_join(ofenpass_permits
+                   , by = dplyr::join_by("Nummer" == "property_id")) %>% 
+  dplyr::filter(action == "exclude") %>% 
+  dplyr::filter(sf::st_geometry_type(geom) %in% c("POLYGON", "MULTIPOLYGON"))
+
+ofenpass_properties_exclude_outfile <- file.path(ofenpass_dir, "GloNoMo_MIREN_ofenpass_properties_noPermission.shp")
+if(!file.exists(ofenpass_properties_exclude_outfile)){
+  sf::st_write(ofenpass_properties_exclude
+               , dsn = ofenpass_properties_exclude_outfile)
+} # else cat("Excluded properties polygons file already exists.")
+  
+# filter out plot transects intersecting with excluded properties
+ofenpass_plots_filtered <- ofenpass_plots %>% 
+  dplyr::mutate(
+    include_properties = lengths(sf::st_intersects(geometry, ofenpass_properties_exclude)) == 0,
+    include_construction = lengths(sf::st_intersects(geometry, ofenpass_construction)) == 0
+  ) %>% 
+  dplyr::filter(include_properties & include_construction)
+
+ofenpass_plots_filtered_outfile <- file.path(ofenpass_dir, "GloNoMo_MIREN_target_plot_polygons_ofenpass_noPermissionExcluded.shp")
+if(!file.exists(ofenpass_plots_filtered_outfile)){
+  sf::st_write(ofenpass_plots_filtered
+               , dsn = ofenpass_plots_filtered_outfile)
+} # else cat("Filtered plot polygons file already exists.")
+
+# summarise table
+(ofenpass_plots_filtered_summary <- ofenpass_plots_filtered %>% 
+    tibble::as_tibble() %>% 
+    dplyr::summarise(n_candidate_plots = n()
+                     , .by = "site_id") %>% 
+  dplyr::left_join(ofenpass_plots %>% 
+                     sf::st_drop_geometry() %>% 
+                     dplyr::select(site_id) %>% 
+                     dplyr::summarise(n_plots = n(), .by = "site_id")
+                   , by = "site_id") %>% 
+  dplyr::mutate(share_of_orig_no_plots = round(n_candidate_plots / n_plots, 3) * 100) %>% 
+  dplyr::select(-n_plots))
+
+ofenpass_critical_sites <- ofenpass_plots_filtered_summary %>% 
+  dplyr::filter(n_candidate_plots < 100) %>% 
+  dplyr::pull(site_id)
+
+```
+
+Site `r pasteToList(ofenpass_critical_sites)` seem most critical. Plot these sites specifically:
+
+```{r}
+#| label: plot-ofenpass-sites
+#| warning: false
+#| message: false
+#| fig-height: 25
+#| fig-width: 12
+
+ofenpass_critical_sites %>% 
+  purrr::map(~draw_remaining_plots(site = .x
+                                   , road = "ofenpass")) %>% 
+  cowplot::plot_grid(plotlist = .
+                     , ncol = 2)
+
+```
+
+## c) Umbrail/Stelvio
+
+```{r}
+#| label: load-data-umbrail
+
+umbrail_dir <- file.path(base_dir, "Umbrail_Stelvio")
+
+umbrail_road <- sf::read_sf(file.path(base_dir, "..", "input_data", "umbrail_road_osm_2056.shp"))
+
+# filter permits data
+umbrail_permits <- glonomo_permits %>% 
+  dplyr::filter(output_target_site == "umbrail_stelvio") %>% 
+  dplyr::select(property_id = "nummer/Parzelle",
+                action)
+
+# load properties polygons
+umbrail_properties <- sf::read_sf(
+  dsn = file.path(umbrail_dir, "parzellen", "3847_20260512.gpkg"),
+  layer = "ls_liegenschaft"
+) %>% 
+  dplyr::mutate(Nummer = as.numeric(Nummer))
+
+# load site/plot polygons
+umbrail_sites <- sf::read_sf(file.path(umbrail_dir, "GloNoMo_MIREN_potential_sampling_areas_umbrail_stelvio_revised.shp")) %>% 
+  dplyr::rename(site_id = plot_id)
+umbrail_plots <- sf::read_sf(file.path(umbrail_dir, "GloNoMo_MIREN_target_plot_polygons_umbrail_stelvio.shp")) %>% 
+  dplyr::rename(site_id = plot_id)
+
+# load construction sites
+umbrail_construction <- sf::read_sf(file.path(umbrail_dir, "GloNoMo_MIREN_umbrail_stelvio_constructionSites2026.shp")) %>% 
+  sf::st_buffer(dist = 3)
+
+```
+
+Filtering out plot transect polygons that intersect with properties where owners denied permission results in the following remaining plots:
+
+```{r}
+#| label: filter-data-umbrail
+
+# filter out properties to exclude
+umbrail_properties_exclude <- umbrail_properties %>% 
+  dplyr::left_join(umbrail_permits
+                   , by = dplyr::join_by("Nummer" == "property_id")) %>% 
+  dplyr::filter(action == "exclude") %>% 
+  dplyr::filter(sf::st_geometry_type(geom) %in% c("POLYGON", "MULTIPOLYGON"))
+
+umbrail_properties_exclude_outfile <- file.path(umbrail_dir, "GloNoMo_MIREN_umbrail_stelvio_properties_noPermission.shp")
+if(!file.exists(umbrail_properties_exclude_outfile)){
+  sf::st_write(umbrail_properties_exclude
+               , dsn = umbrail_properties_exclude_outfile)
+} # else cat("Excluded properties polygons file already exists.")
+  
+# filter out plot transects intersecting with excluded properties
+umbrail_plots_filtered <- umbrail_plots %>% 
+  dplyr::mutate(
+    include_properties = lengths(sf::st_intersects(geometry, umbrail_properties_exclude)) == 0,
+    include_construction = lengths(sf::st_intersects(geometry, umbrail_construction)) == 0
+  ) %>% 
+  dplyr::filter(include_properties & include_construction)
+
+umbrail_plots_filtered_outfile <- file.path(umbrail_dir, "GloNoMo_MIREN_target_plot_polygons_umbrail_stelvio_noPermissionExcluded.shp")
+if(!file.exists(umbrail_plots_filtered_outfile)){
+  sf::st_write(umbrail_plots_filtered
+               , dsn = umbrail_plots_filtered_outfile)
+} # else cat("Filtered plot polygons file already exists.")
+
+# summarise table
+(umbrail_plots_filtered_summary <- umbrail_plots_filtered %>% 
+    tibble::as_tibble() %>% 
+    dplyr::summarise(n_candidate_plots = n()
+                     , .by = "site_id") %>% 
+    dplyr::arrange(site_id) %>% 
+  dplyr::left_join(umbrail_plots %>% 
+                     sf::st_drop_geometry() %>% 
+                     dplyr::select(site_id) %>% 
+                     dplyr::summarise(n_plots = n(), .by = "site_id")
+                   , by = "site_id") %>% 
+  dplyr::mutate(share_of_orig_no_plots = round(n_candidate_plots / n_plots, 3) * 100) %>% 
+  dplyr::select(-n_plots))
+
+umbrail_critical_sites <- umbrail_plots_filtered_summary %>% 
+  dplyr::filter(n_candidate_plots < 100) %>% 
+  dplyr::pull(site_id)
+
+```
+
+Site `r pasteToList(umbrail_critical_sites)` seem most critical. Plot these sites specifically:
+
+```{r}
+#| label: plot-umbrail-sites
+#| warning: false
+#| message: false
+#| fig-height: 30
+#| fig-width: 12
+
+umbrail_critical_sites %>% 
+  purrr::map(~draw_remaining_plots(site = .x
+                                   , road = "umbrail")) %>% 
+  cowplot::plot_grid(plotlist = .
+                     , ncol = 2)
+
+```
