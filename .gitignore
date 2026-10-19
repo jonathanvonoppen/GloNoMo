@@ -2,11 +2,14 @@
 .Rhistory
 *.RData
 .httr-oauth
-.DS_Store
+*._.DS_Store
 .quarto
 
 # subfolders and files in /data directory
 data/*
+
+# subfolders and files in /MIRENroads_surveys directory
+MIRENroads_surveys/*
 
 # /text directory
 text/
