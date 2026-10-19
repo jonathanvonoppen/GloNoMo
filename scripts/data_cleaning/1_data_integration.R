@@ -27,7 +27,7 @@ read_gloria_file <- function(file) {
 # Directories
 data_dir <- file.path("data")
 miren_data_dir <- file.path(data_dir, "external", "MIREN")
-gloria_data_dir <- file.path(data_dir, "external", "GLORIA")
+gloria_data_dir <- file.path(data_dir, "external", "GLORIA", "glonomo_export_eu_16042026")
 
 
 # [1] Load data ----
@@ -47,25 +47,28 @@ miren_trail_plot_metadata <- readxl::read_xlsx(file.path(miren_data_dir, "MIREN_
 ### GLORIA ----
 
 # plot metadata
-gloria_plot_metadata <- read_gloria_file(file.path(gloria_data_dir, "fld_plot.txt"))
+gloria_plot_metadata <- readr::read_delim(file.path(gloria_data_dir, "fld_plot_16042026.csv"))
 
 # plot cover data
-gloria_plot_cover <- read_gloria_file(file.path(gloria_data_dir, "fld_plot_protocols.txt"))
+gloria_plot_cover <- readr::read_delim(file.path(gloria_data_dir, "fld_plot_protocols_16042026.csv"))
 
 # additional plot-level data
-gloria_plot_data_add <- read_gloria_file(file.path(gloria_data_dir, "fld_plot_additional_infos.txt"))
+gloria_plot_data_add <- readr::read_delim(file.path(gloria_data_dir, "fld_plot_additional_infos_16042026.csv"))
 
 # species data
-gloria_species <- read_gloria_file(file.path(gloria_data_dir, "fld_plot_species.txt")) 
+gloria_species <- readr::read_delim(file.path(gloria_data_dir, "fld_plot_species_170426.csv")) %>% 
+  # correct one erroneous species ID
+  tidylog::mutate(species_id = case_when(species_id == 390 ~ 17887
+                                         , TRUE ~ species_id))
 
 # species reference list
-gloria_species_reference <- read_gloria_file(file.path(gloria_data_dir, "lut_species.txt"))
+gloria_species_reference <- readr::read_delim(file.path(gloria_data_dir, "lut_species_170426.csv"))
 
 # plot-level topologies
-gloria_plot_topologies <- read_gloria_file(file.path(gloria_data_dir, "fld_plot_topologies.txt"))
+gloria_plot_topologies <- readr::read_delim(file.path(gloria_data_dir, "fld_plot_topologies_16042026.csv"))
 
 # summit-level data
-gloria_summit_data <- read_gloria_file(file.path(gloria_data_dir, "fld_summit.txt"))
+gloria_summit_data <- readr::read_delim(file.path(gloria_data_dir, "fld_summit_170426.csv"))
 
 
 ## (b) reference data ----
@@ -74,8 +77,10 @@ database_dir <- file.path("P:", "common", "data", "Databases")
 
 ### geographical ----
 countries <- rnaturalearthhires::countries10 %>% 
-  dplyr::select(NAME_EN, geometry) %>% 
+  dplyr::select(NAME_EN, CONTINENT, geometry) %>% 
   sf::st_make_valid()
+countries_europe <- countries %>% 
+  dplyr::filter(CONTINENT == "Europe" | NAME_EN == "Greenland")
 
 ### WCVP ----
 wcvp_species <- readr::read_delim(file.path(database_dir, "WCVP", "wcvp_names.csv")) %>% 
@@ -91,6 +96,9 @@ tdwg_l3 <- sf::read_sf(file.path("P:", "common", "data", "GISData", "ecological_
 
 ### GloNAF ----
 
+### WFO taxonomy ----
+WorldFlora::WFO.remember(WFO.file = "P:/user/jonathan_vonoppen/projects/RangeShifts/analysis/taxonomic_name_files/classification.csv")
+
 
 # [2] Prepare data ----
 
@@ -98,6 +106,37 @@ tdwg_l3 <- sf::read_sf(file.path("P:", "common", "data", "GISData", "ecological_
 
 
 ## GLORIA ----
+
+### >> species x locations for BIEN pipeline ----
+gnm_gloria_species_locations <- gloria_species %>% 
+  # limit species to vascular 
+  tidylog::left_join(gloria_species_reference
+                     , by = c("species_id" = "id")) %>% 
+  tidylog::mutate(species_name = dplyr::case_when(species_id == 17887 ~ "Festuca woronowii Hack."
+                                                  , TRUE ~ species_name),
+                  species_name_short = dplyr::case_when(species_id == 17887 ~ "Festuca woronowii"
+                                                        , TRUE ~ species_name_short),
+                  species_rank = dplyr::case_when(species_id == 17887 ~ "species"
+                                                        , TRUE ~ species_rank),
+                  family = dplyr::case_when(species_id == 17887 ~ "Poaceae"
+                                                        , TRUE ~ family),
+                  genus = dplyr::case_when(species_id == 17887 ~ "Festuca"
+                                                        , TRUE ~ genus),
+                  species = dplyr::case_when(species_id == 17887 ~ "woronowii"
+                                                        , TRUE ~ species),
+  ) %>% 
+  # add summit points
+  pipeMessage("Adding summit coordinates ...") %>% 
+  tidylog::left_join(gloria_summit_data %>% 
+                       dplyr::select(region, summit, latitude_summit = latitude, longitude_summit = longitude)
+                     , by = c("region", "summit"))
+
+# save for harmonisation pipeline
+gnm_gloria_species_locations %>% 
+  tidylog::select(id:species_id,
+                  species_name:longitude_summit) %>% 
+  readr::write_csv(file = file.path("P:", "projects", "GloNoMo", "data", "processed", "GLORIA", "260427_gloria_eu_species_locations_forHarmonisation.csv"))
+
 
 ### >> locations ----
 gnm_gloria_locations <- gloria_plot_metadata %>% 
@@ -122,6 +161,7 @@ gnm_gloria_locations <- gloria_plot_metadata %>%
 
 ### >> species ----
 
+# approach 1: original taxonomy of GLORIA / WCVP
 gnm_gloria_species <- gloria_species %>% 
   # limit species to vascular 
   tidylog::left_join(gloria_species_reference
@@ -147,5 +187,46 @@ gnm_gloria_species <- gloria_species %>%
   pipeMessage("Adding *introduced* column ...") %>% 
   tidylog::left_join(wcvp_distribution %>% 
                        dplyr::select(plant_name_id, area_code_l3, introduced)
-                     , by = c("plant_name_id", "area_code_l3"))
+                     , by = c("plant_name_id", "area_code_l3")) %>% 
+  # amend nativeness status for missing cases
+  tidylog::mutate(introduced = dplyr::case_when(
+    # if introduced is missing because plant_name_id is missing but incl in distributions table, 
+      # set introduced to 1 (= missing because not recorded)
+    is.na(introduced) 
+      & !is.na(plant_name_id) 
+      & plant_name_id %in% unique(wcvp_distribution$plant_name_id) ~ 1
+    , TRUE ~ introduced))
 
+# approach 2: harmonise both GLORIA and WCVP taxonomic names based on WFO before joining
+gloria_species_wfo <- gloria_species %>% 
+  # limit species to vascular 
+  tidylog::left_join(gloria_species_reference
+                     , by = c("species_code" = "id")) %>% 
+  tidylog::filter(plant_type == "V") %>% 
+  # add summit points
+  pipeMessage("Adding summit coordinates ...") %>% 
+  tidylog::left_join(gnm_gloria_locations %>% 
+                       dplyr::select(region, summit, plot, geometry)
+                     , by = c("region", "summit", "plot")) %>% 
+  sf::st_as_sf() %>% 
+  sf::st_make_valid() %>% 
+  # add botanical regions
+  pipeMessage("Adding TDWG botanical regions ...") %>% 
+  sf::st_join(tdwg_l3 %>% 
+                dplyr::select(area_code_l3 = LEVEL3_COD, geometry)) %>% 
+  sf::st_drop_geometry()
+
+  # add WFO matched data
+gloria_species_wfo <- gloria_species_wfo %>% 
+  dplyr::select(species_name) %>% 
+  tidylog::distinct() %>% 
+  WorldFlora::WFO.match(spec.data = .,
+                        WFO.data = WFO.data,
+                        spec.name = "species_name")
+
+wcvp_species_wfo <- wcvp_species %>% 
+  dplyr::select(taxon_name_long, plant_name_id) %>% 
+  tidylog::distinct() %>% 
+  WorldFlora::WFO.match(spec.data = .,
+                        WFO.data = WFO.data,
+                        spec.name = "taxon_name_long")
