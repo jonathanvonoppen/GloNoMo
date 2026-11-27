@@ -1,13 +1,15 @@
 # GloNoMo - Global status, trends, drivers and impacts of non-native plant species in mountain ecosystems
 
-# MIREN survey data exploration 
+# MIREN survey data cleaning 
 
 # script by Jonathan von Oppen  //  jonathan.vonoppen@unibas.ch
-# last updated 06 Jul 2026
+# last updated 27 Nov 2026
 
 pacman::p_load(tidyverse)
 source("P:/common/scripts/EcologyGroup_functions_library.R")
 
+field_data_raw_dir <- file.path("MIRENroads_surveys", "data", "2026", "field_data_raw")
+field_data_cleaned_dir <- file.path("MIRENroads_surveys", "data", "2026", "field_data_cleaned")
 
 # [A] Supplementary data ----
 
@@ -29,24 +31,39 @@ neophyte_lookup_list <- readxl::read_excel("P:/common/data/Databases/InfoSpecies
                    , trim_ws = TRUE
                    , sheet = "Liste_gebietsfremder_Arten") %>% 
   dplyr::filter(Organismengruppe == "Gefaesspflanzen") %>% 
-  dplyr::select(TaxonID) %>% 
+  dplyr::mutate(
+    invasive = `Art der Liste der invasiven gebietsfremden Arten der CH?`,
+    invasive = dplyr::case_when(
+      `Art der Liste der invasiven gebietsfremden Arten der CH?` == "ja" ~ TRUE
+      , is.na(`Art der Liste der invasiven gebietsfremden Arten der CH?`) ~ FALSE
+    )
+  ) %>% 
+  dplyr::select(TaxonID, invasive) %>% 
   dplyr::mutate(
     TaxonID = stringr::str_extract(TaxonID, "\\d+$"),
     TaxonID = as.numeric(TaxonID),
-    status = "neophyte")
+    status = "neophyte") %>% 
+  dplyr::relocate(invasive
+                  , .after = dplyr::everything())
 
 
 # [B] Plot metadata ----
 
 ## ~ load raw data ----
 roads_releve_data_raw <- readr::read_tsv(
-  file.path("MIRENroads_surveys", "data", "2026", "field_data_raw", "metadata", "GloNoMo_MIRENroads_2026_releve_data_260924.csv")
+  file.path(field_data_raw_dir, "metadata", "GloNoMo_MIRENroads_2026_releve_data_260924.csv")
   , locale = readr::locale(encoding = "UTF-16LE")
 )
 
+# extract InfoFlora taxon IDs to fill gaps for missing observations
+project_ids_InfoFlora <- roads_releve_data_raw %>% 
+  dplyr::select(project.id:project.project_name) %>% 
+  dplyr::distinct(project.project_name
+                  , .keep_all = TRUE)
+
 ## ~ quick checks ----
 
-# cover NAs
+# missing surface cover values
 roads_releve_data_raw %>% 
   dplyr::select(name, any_of(paste0(c("total", "trees", "litter", "soil", "rocks", "water"), "_cover"))) %>% 
   dplyr::filter(if_any(contains("cover"), ~ is.na(.x)))
@@ -80,7 +97,7 @@ roads_releve_data_cleaned <- roads_releve_data_raw %>%
     date_time_last_modified = last_modified_when
   ) %>% 
   
-  # add date_time_start and location columns
+  # add date_time_start and location columns from raw species data
   dplyr::left_join(roads_species_data_raw %>% 
                      dplyr::select(InfoFlora_releve_id = releve_id, 
                                    date_time_start = date_start,
@@ -129,13 +146,59 @@ roads_releve_data_cleaned <- roads_releve_data_raw %>%
   dplyr::relocate(observer
                   , .after = dplyr::everything())
 
+# save
+readr::write_csv(roads_releve_data_cleaned
+                 , file.path(field_data_cleaned_dir, "GloNoMo_MIRENroads_2026_releve_metadata_cleaned.csv"))
+
+
+## ~ > InfoFlora export ----
+roads_releve_data_for_IF <- roads_releve_data_raw %>% 
+  
+  # transform date_time_last_modified to date_time & correct timezone
+  pipeMessage("Correct date_time format and time zone...") %>% 
+  tidylog::mutate(last_modified_when = lubridate::dmy_hm(last_modified_when
+                                                         , tz = "CET")
+  ) %>% 
+  
+  # add missing plots
+  dplyr::bind_rows(
+    tibble::tribble(
+      ~ project.project_name, ~ name, ~ total_cover, ~ trees_cover, ~ litter_cover, ~ soil_cover, ~ rocks_cover, ~ water_cover,    ~ remark, ~ last_modified_when,
+      "Ofenpass", "CHG.OP.04.2",               89,            10,              1,            9,             1,             0, NA_character_,   "16/07/2026 21:16", 
+      "Ofenpass", "CHG.OP.16.1",               90,             0,              2,            0,             8,             0, NA_character_,   "14/07/2026 19:00", 
+    ) %>% 
+      dplyr::mutate(dplyr::across(dplyr::starts_with("last_modified")
+                                  , ~ lubridate::dmy_hm(.x, tz = "CET")))
+  ) %>% 
+  dplyr::arrange(project.project_name, name) %>% 
+  
+  # adjust cover sum mismatches
+  pipeMessage("Adjust cover sum mismatches...") %>% 
+  tidylog::mutate(
+    cover_sum = rowSums(across(all_of(paste0(c("total", "litter", "soil", "rocks", "water"), "_cover"))), na.rm = T),
+    total_cover = dplyr::case_when(cover_sum != 100 ~ total_cover - (cover_sum - 100)
+                                      , TRUE ~ total_cover),
+    cover_sum = NULL
+  ) %>% 
+  
+  # fill in missing values for project metadata
+  dplyr::rows_patch(project_ids_InfoFlora
+                    , by = "project.project_name"
+                    , unmatched = "ignore")
+
+# export
+releve_file_for_IF <- file.path("MIRENroads_surveys", "data", "2026", "collaborations", "InfoFlora", "releves_MIRENroads_2026_Ecology_UniBasel.csv")
+if(!file.exists(releve_file_for_IF))
+  readr::write_csv(roads_releve_data_for_IF
+                   , releve_file_for_IF)
+
 
 # [C] Species data ----
 
 ## ~ load raw data ----
 # road survey species data
 roads_species_data_raw <- readr::read_tsv(
-  file.path("MIRENroads_surveys", "data", "2026", "field_data_raw", "species_data", "GloNoMo_MIRENroads_2026_species_data_260912a.csv")
+  file.path(field_data_raw_dir, "species_data", "GloNoMo_MIRENroads_2026_species_data_260912a.csv")
   , locale = readr::locale(encoding = "UTF-16LE")
 )
 
@@ -157,7 +220,7 @@ roads_species_data_cleaned <- roads_species_data_raw %>%
     # CHG.SP.09.1: 83 species missing
     # CHG.SP.10.3: 70 species missing
     # CHG.SP.12.1: 51 species missing
-    readr::read_csv(file.path("MIRENroads_surveys", "data", "2026", "field_data_raw", "species_data", "GloNoMo_MIRENroads_2026_species_data_missingRecords_261019.csv")
+    readr::read_csv(file.path(field_data_raw_dir, "species_data", "GloNoMo_MIRENroads_2026_species_data_missingRecords_261019.csv")
                     , show_col_types = FALSE) %>% 
       # drop plot_id column (will be added for all later on)
       dplyr::select(-plot_id) %>% 
@@ -260,7 +323,7 @@ roads_species_data_cleaned <- roads_species_data_raw %>%
   dplyr::relocate(species_name, author
                   , .after = cf) %>% 
   
-  # extract abundance codes form remarks column
+  # extract abundance codes from remarks column
   pipeMessage("Extract abundance codes ...") %>% 
   tidylog::mutate(
     abundance_MIREN = stringr::str_extract(stringr::str_to_title(remark)
@@ -305,23 +368,204 @@ roads_species_data_cleaned <- roads_species_data_raw %>%
   tidylog::left_join(neophyte_lookup_list
                      , by = c(taxon_accepted_id = "TaxonID")
   ) %>% 
-  dplyr::relocate(status
+  dplyr::relocate(c(status, invasive)
                   , .after = taxon_accepted_id) %>% 
   tidylog::mutate(
     status = dplyr::replace_when(
-      status,
-      is.na(status) ~ "native")
+      status
+      , is.na(status) ~ "native")
   ) %>% 
   
   # sort
   dplyr::arrange(road, plot_id)
+
+# save
+readr::write_csv(roads_species_data_cleaned
+                 , file.path(field_data_cleaned_dir, "GloNoMo_MIRENroads_2026_species_data_cleaned.csv"))
+
   
+## ~ > InfoFlora export ----
+roads_species_data_for_IF <- roads_species_data_raw %>% 
+  
+  # add missing entries
+  pipeMessage("Add missing species records ...") %>% 
+  dplyr::bind_rows(
+    # CHG.OP.10.1:  1 species missing
+    # CHG.FP.19.3:  1 species missing
+    # CHG.SP.09.1: 83 species missing
+    # CHG.SP.10.3: 70 species missing
+    # CHG.SP.12.1: 51 species missing
+    readr::read_csv(file.path(field_data_raw_dir, "species_data", "GloNoMo_MIRENroads_2026_species_data_missingRecords_261019.csv")
+                    , show_col_types = FALSE) %>% 
+      # drop plot_id column (will be added for all later on)
+      dplyr::select(-plot_id) %>% 
+      # fix date/time column format
+      dplyr::mutate(
+        dplyr::across(c(date_start, date_end, last_modified_when)
+                      , ~ lubridate::dmy_hm(.x, tz = "Europe/Zurich"))
+      ) %>% 
+      dplyr::rows_patch(species_ids_InfoFlora
+                        , by = "taxon_orig"
+                        , unmatched = "ignore") %>% 
+      # add missing accepted names and IDs for taxa occurring only once (from https://infoflora.ch)
+      tidylog::mutate(
+        taxon.taxon_name = dplyr::replace_when(
+          taxon.taxon_name
+          , is.na(taxon.taxon_name) & taxon_orig == "Saxifraga exarata subsp. exarata" ~ "Saxifraga exarata Vill. subsp. exarata"
+          , is.na(taxon.taxon_name) & taxon_orig == "Senecio inaequidens" ~ "Senecio inaequidens DC."
+          , is.na(taxon.taxon_name) & taxon_orig == "Astragalus cf. alpinus" ~ "Astragalus alpinus L."
+          , is.na(taxon.taxon_name) & taxon_orig == "Androsace obtusifolia" ~ "Androsace obtusifolia All."
+        ),
+        v_accepted_taxon_id = dplyr::replace_when(
+          v_accepted_taxon_id
+          , is.na(v_accepted_taxon_id) & taxon_orig == "Saxifraga exarata subsp. exarata" ~ 1041740
+          , is.na(v_accepted_taxon_id) & taxon_orig == "Senecio inaequidens" ~ 1043360
+          , is.na(v_accepted_taxon_id) & taxon_orig == "Astragalus cf. alpinus" ~ 1005790
+          , is.na(v_accepted_taxon_id) & taxon_orig == "Androsace obtusifolia" ~ 1003600
+        )
+      )
+  ) %>% 
+  # # select relevant columns
+  # tidylog::select(road = project.project_name,
+  #                 InfoFlora_releve_id = releve_id,
+  #                 InfoFlora_obs_id = obs_id,
+  #                 taxon_name = taxon.taxon_name,
+  #                 taxon_accepted_id = v_accepted_taxon_id,
+  #                 taxon_orig,
+  #                 cf = determinavit_cf,
+  #                 cover_perc = supplements.cover_abs,
+  #                 remark = rem
+  # ) %>% 
+  
+  # filter for MIREN roads data
+  pipeMessage("Filter for MIRENroads records...") %>% 
+  tidylog::filter(
+    project.project_name %in% c("Ofenpass", "Flüelapass", "Umbrail/Stelvio")
+  ) %>% 
+  
+  # add plot IDs
+  tidylog::left_join(roads_releve_data_cleaned %>% dplyr::select(releve_id = InfoFlora_releve_id, name = plot_id)
+                     , by = "releve_id") %>% 
+  tidylog::relocate(name
+                    , .after = releve_id) %>% 
+  
+  # transfer misassigned species to different releve
+  pipeMessage("Transfer misassigned species to correct releve...") %>% 
+  tidylog::mutate(
+    name = dplyr::replace_when(
+      name,
+      # CHG.OP.16.3 -> CHG.OP.16.1
+      name == "CHG.OP.16.3" & obs_id >= 20050922 ~ "CHG.OP.16.1",
+      # CHG.OP.15.1 -> CHG.OP.04.2
+      name == "CHG.OP.15.1" & obs_id >= 20062235 ~ "CHG.OP.04.2")
+  ) %>% 
+  # remove extra entries
+  pipeMessage("Remove one duplicated entry ...") %>% 
+  tidylog::filter(
+    # CHG.OP.13.1:  1 extra species
+    !(obs_id == 20007056 & taxon_orig == "Gentiana ciliata" & is.na(supplements.cover_abs))  # duplicated Gentiana ciliata without cover value
+  ) %>% 
+  
+  # # extract binomial species names
+  # pipeMessage("Extract binomial species names and author codes ...") %>% 
+  # dplyr::mutate(
+  #   species_name_temp = stringr::str_squish(taxon_name)
+  # ) %>% 
+  # # special case: move a mid-string author code (e.g. "L.") that appears
+  # # *before* an infraspecific rank marker to the end of the string
+  # tidylog::mutate(
+  #   species_name_temp = stringr::str_replace(
+  #     species_name_temp,
+  #     "^([A-Z][a-z]+\\s[a-z-]+)\\s+([A-Z][A-Za-z]*\\.)\\s+(subsp|var|f)\\.?\\s+([a-z-]+)\\.?$",
+  #     "\\1 \\3. \\4 \\2"
+  #   )
+  # ) %>% 
+  # tidylog::separate_wider_regex(
+  #   species_name_temp,
+  #   patterns = c(
+  #     species_name = paste0(
+  #       "^[A-Z][a-z]+",                                 # genus
+  #       "\\s[×x]?[a-z-]+",                              # species epithet (exactly one word)
+  #       "(?:\\s(?:subsp|var|f)\\.?\\s[×x]?[a-z-]+)?",   # optional infraspecific rank + epithet
+  #       "(?:\\saggr?\\.?)?"                             # optional aggregate marker, incl. period
+  #     ),
+  #     "\\s*",
+  #     author = ".*$"
+  #   )
+  #   , too_few = "align_start"
+  #   , cols_remove = TRUE
+  # ) %>% 
+  # dplyr::relocate(species_name, author
+  #                 , .after = cf) %>% 
+  # 
+  # # extract abundance codes from remarks column
+  # pipeMessage("Extract abundance codes ...") %>% 
+  # tidylog::mutate(
+  #   abundance_MIREN = stringr::str_extract(stringr::str_to_title(remark)
+  #                                          , "^Ab\\d|^A \\d"),
+  #   abundance_MIREN = stringr::str_replace(abundance_MIREN, "A\\s(?=\\d)|A(?=\\d)", "Ab"),
+  #   abundance_MIREN = dplyr::replace_when(
+  #     abundance_MIREN,
+  #     is.na(abundance_MIREN) & stringr::str_detect(taxon_orig, "Ab\\d") ~ taxon_orig
+  #   ),
+  #   # remove extra leading " ;"
+  #   remark = stringr::str_remove(stringr::str_to_title(remark), "^(Ab\\d|A \\d)[\\s,;]*"),
+  #   remark = dplyr::replace_when(
+  #     remark,
+  #     remark == "" ~ NA_character_
+  #   )
+  # ) %>% 
+  # dplyr::relocate(abundance_MIREN
+  #                 , .after = cover_perc) %>% 
+  # 
+  # # add missing abundances
+  # pipeMessage("Set missing abundances for > 10% cover to Ab3 ...") %>% 
+  # tidylog::mutate(
+  #   abundance_MIREN = dplyr::replace_when(
+  #     abundance_MIREN,
+  #     is.na(abundance_MIREN) & cover_perc > 10 ~ "Ab3")
+  # ) %>% 
+  
+  # correct erroneous cover values
+  pipeMessage("Set erroneous zero cover value to NA ...") %>% 
+  tidylog::mutate(
+    rem = dplyr::replace_when(
+      rem,
+      supplements.cover_abs == 0 ~ "Erroneous cover value 0 was set to NA"),
+    supplements.cover_abs = dplyr::replace_when(
+      supplements.cover_abs,
+      supplements.cover_abs == 0 ~ NA_real_)
+  ) %>% 
+  
+  # # add supplementary data: 
+  # # Neophyte status
+  # pipeMessage("Adding neophyte/native labels ...") %>% 
+  # tidylog::left_join(neophyte_lookup_list
+  #                    , by = c(taxon_accepted_id = "TaxonID")
+  # ) %>% 
+  # dplyr::relocate(status
+  #                 , .after = taxon_accepted_id) %>% 
+  # tidylog::mutate(
+  #   status = dplyr::replace_when(
+  #     status,
+  #     is.na(status) ~ "native")
+  # ) %>% 
+  
+  # sort
+  dplyr::arrange(project.project_name, name)
+
+# export
+species_file_for_IF <- file.path("MIRENroads_surveys", "data", "2026", "collaborations", "InfoFlora", "observations_MIRENroads_2026_Ecology_UniBasel.csv")
+if(!file.exists(species_file_for_IF))
+  readr::write_csv(roads_species_data_for_IF
+                   , species_file_for_IF)
+
 
 # [D] Site metadata ----
 
 ## ~ load raw data ----
 roads_site_data_raw <- readxl::read_excel(
-  file.path("MIRENroads_surveys", "data", "2026", "field_data_raw", "metadata", "GloNoMo_MIRENroads_2026_site_comments.xlsx")
+  file.path(field_data_raw_dir, "metadata", "GloNoMo_MIRENroads_2026_site_comments.xlsx")
 )
 
 ## ~ cleaning ----
@@ -335,15 +579,19 @@ roads_site_data_cleaned <- roads_site_data_raw %>%
     )
   )
 
+# save
+readr::write_csv(roads_site_data_cleaned
+                 , file.path(field_data_cleaned_dir, "GloNoMo_MIRENroads_2026_site_metadata_cleaned.csv"))
+
 
 # [E] Plot boundary points layers ----
 
 ## ~ Ofenpass ----
 roads_plot_points_op_raw_1 <- sf::read_sf(
-  file.path("MIRENroads_surveys", "data", "2026", "field_data_raw", "location_data", "ofenpass", "measured_points_ofenpass_260810.gpkg")
+  file.path(field_data_raw_dir, "location_data", "ofenpass", "measured_points_ofenpass_260810.gpkg")
 )
 roads_plot_points_op_raw_2 <- sf::read_sf(
-  file.path("MIRENroads_surveys", "data", "2026", "field_data_raw", "location_data", "ofenpass", "measured_points_ofenpass_wo_latlon_260810.gpkg")
+  file.path(field_data_raw_dir, "location_data", "ofenpass", "measured_points_ofenpass_wo_latlon_260810.gpkg")
 )
 
 roads_plot_points_op_cleaned <- roads_plot_points_op_raw_1 %>% 
@@ -435,7 +683,7 @@ snp_points <- sf::st_read(file.path("MIRENroads_surveys", "data", "2026", "colla
 
 ## ~ Flüela ----
 roads_plot_points_fp_raw <- sf::read_sf(
-  file.path("MIRENroads_surveys", "data", "2026", "field_data_raw", "location_data", "fluelapass", "measured_points_fluela_260807.gpkg")
+  file.path(field_data_raw_dir, "location_data", "fluelapass", "measured_points_fluela_260807.gpkg")
 )
 
 roads_plot_points_fp_cleaned <- roads_plot_points_fp_raw %>% 
@@ -535,7 +783,7 @@ roads_plot_points_fp_cleaned <- roads_plot_points_fp_raw %>%
 
 ## ~ Umbrail/Stelvio ----
 roads_plot_points_sp_raw <- sf::read_sf(
-  file.path("MIRENroads_surveys", "data", "2026", "field_data_raw", "location_data", "umbrail_stelvio", "measured_points_umbrail_stelvio_260827.gpkg")
+  file.path(field_data_raw_dir, "location_data", "umbrail_stelvio", "measured_points_umbrail_stelvio_260827.gpkg")
 )
 
 roads_plot_points_sp_cleaned <- roads_plot_points_sp_raw %>% 
